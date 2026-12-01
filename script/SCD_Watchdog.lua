@@ -9,8 +9,26 @@
 -- Un circuito de EV consume 12-18 l/min. 0 l/min con una EV abierta NO es error en casa (bypass abierto),
 -- pero SI lo es en un riego de grupo estando fuera (MODO-RIEGO = CORDOBA*): ahi el bypass debe estar cerrado.
 
-local EVS = { 'EV-TURBINAS', 'EV-PORCHE', 'EV-CUARTILLO', 'EV-PIEDRAS', 'EV-PATIO',
-              'EV-ROCALLA', 'EV-GOTEOOLIVO', 'EV-GOTEOALTO', 'EV-GOTEOBAJO' }
+-- EV de riego, cada una con la variable de usuario que da su tiempo base (min) en un riego de grupo, como en GruposRiego_factorizado.
+-- El tiempo previsto es esa variable x el factor (%) del campo description de la EV (100 si no hay).
+-- Para anadir o quitar una EV basta con tocar esta tabla.
+local EV_RIEGO = {
+    { 'EV-TURBINAS',   'TIEMPO-CESPED' },
+    { 'EV-PORCHE',     'TIEMPO-CESPED' },
+    { 'EV-CUARTILLO',  'TIEMPO-CESPED' },
+    { 'EV-PIEDRAS',    'TIEMPO-CESPED' },
+    { 'EV-PATIO',      'TIEMPO-PATIO'  },
+    { 'EV-ROCALLA',    'TIEMPO-GOTEOS' },
+    { 'EV-GOTEOOLIVO', 'TIEMPO-GOTEOS' },
+    { 'EV-GOTEOALTO',  'TIEMPO-GOTEOS' },
+    { 'EV-GOTEOBAJO',  'TIEMPO-GOTEOS' },
+}
+local VAR_TIEMPO_HUERTO = 'TIEMPO-HUERTO' -- con el boton HUERTO, EV-GOTEOOLIVO riega este tiempo, sin factor
+local EVS, VAR_TIEMPO_EV = {}, {}  -- derivadas de EV_RIEGO: lista ordenada de nombres y nombre -> variable
+for _, e in ipairs(EV_RIEGO) do
+    EVS[#EVS + 1] = e[1]
+    VAR_TIEMPO_EV[e[1]] = e[2]
+end
 local GENERAL = 'EV-GENERAL'
 local BOTONES = { 'COMPLETO', 'CESPED', 'GOTEOS', 'HUERTO' }
 local SYNC_BOTONES   = { 'SYNC-EXT', 'SYNC-INT' } -- pseudo-reles que piden a cada Arduino su estado real de reles
@@ -22,6 +40,7 @@ TODAS[#TODAS + 1] = GENERAL
 -- Cierre automatico: si CIERRE_AUTOMATICO = true, los avisos RIEGOERROR de abajo ademas mandan Off a la(s) EV afectada(s).
 -- El cierre se envia junto con cada aviso (se repite cuando el aviso se repite). Cada tipo se puede activar/desactivar:
 --   ccr              EV sigue abierta tras vencer el tiempo del WDG de la CCR      -> Off a esa EV
+--   ev_grupo         EV de un riego de grupo abierta mas que su tiempo (uservar x factor) -> Off a esa EV
 --   arduino          EV abierta > LIMITE_EV_MIN (fallo del watchdog del Arduino)   -> Off a esa EV
 --   tope_grupo       boton de grupo en On > LIMITE_GRUPO_MIN                        -> Off al boton (GruposRiego cierra el grupo)
 --   tope_general     EV-GENERAL abierta > LIMITE_GENERAL_MIN con riego              -> Off a EV-GENERAL
@@ -33,7 +52,7 @@ TODAS[#TODAS + 1] = GENERAL
 -- El aviso de riego sin caudal (bypass abierto, EV sin abrir) nunca cierra nada.
 local CIERRE_AUTOMATICO = false
 local CIERRA_EN_ERROR = {
-    ccr = true, arduino = true, tope_grupo = true, tope_general = true, general_olvidada = true,
+    ccr = true, ev_grupo = true, arduino = true, tope_grupo = true, tope_general = true, general_olvidada = true,
     multi = true, caudal_ev = true, caudal_general = true, caudal_cerrado = true
 }
 -- AJUSTAR
@@ -42,9 +61,10 @@ local SYNC_ESPERA_S   = 50   -- s que se espera tras pedir la sincronizacion ant
 local ESCALONES_MANUAL = { 15, 30, 45 } -- min: avisos por EV abierta a mano (a los 60 min corta el watchdog del Arduino)
 local GRACIA_ARRANQUE   = 180  -- s tras arrancar Domoticz sin vigilar (los estados no son fiables)
 local MARGEN_CCR_MIN    = 5    -- min sobre el tiempo del WDG antes de avisar de que la EV sigue On
-local REAVISO_CCR_MIN   = 15   -- min entre avisos mientras siga abierta una EV de la CCR pasado ese tiempo
+local REAVISO_EV_MIN    = 15   -- min entre avisos mientras siga abierta una EV de la CCR o de un riego de grupo pasado su tiempo
 local LIMPIA_TEXTO_CCR  = true -- true: si el text-device CCR_Watchdog conserva "WDG:idx:seg" y esa EV esta cerrada, se limpia (WDG:idx:-1)
 local LIMPIA_TEXTO_MARGEN_S = 60 -- s que debe tener el texto, sobre su tiempo, antes de limpiarlo (evita pisar un riego recien iniciado)
+local MARGEN_GRUPO_MIN  = 5    -- min sobre el tiempo previsto de una EV en riego de grupo antes de avisar de que sigue On
 local LIMITE_EV_MIN     = 62   -- min maximo de cualquier EV de riego abierta, sea cual sea su origen (el Arduino corta a los 60)
 local REAVISO_ARDUINO_MIN = 30 -- min entre avisos mientras siga abierta pasado el limite
 local LIMITE_GRUPO_MIN  = 180  -- min maximo con un boton de grupo en On
@@ -158,6 +178,50 @@ local function avisoManualGeneral(domoticz, minutos)
     end
 end
 
+-- Devuelve true si el dispositivo esta abierto (On). Apunta la hora en que se vio abierto por primera vez
+-- (domoticz.data.abiertaDesde) y, si esta cerrado, borra lo que hubiera guardado de el.
+-- 'ahora' es el instante de la ejecucion en curso (os.time()): se pasa para que todas las llamadas de una pasada usen el mismo.
+local function abierta(domoticz, ahora, nombre)
+    local dev = domoticz.devices(nombre)
+    if dev and dev.bState then
+        if not domoticz.data.abiertaDesde[nombre] then
+            domoticz.data.abiertaDesde[nombre] = ahora
+        end
+        return true
+    end
+    if domoticz.data.abiertaDesde[nombre] ~= nil or domoticz.data.avisos[nombre] ~= nil
+       or domoticz.data.syncPedida[nombre] ~= nil then
+        domoticz.data.abiertaDesde[nombre] = nil
+        domoticz.data.avisos[nombre] = nil
+        domoticz.data.syncPedida[nombre] = nil
+    end
+    return false
+end
+
+-- Minutos que lleva abierto un dispositivo (solo valido si abierta() ha devuelto true en esta pasada)
+local function minutos(domoticz, ahora, nombre)
+    return (ahora - domoticz.data.abiertaDesde[nombre]) / 60
+end
+
+-- Minutos previstos de riego de una EV dentro de un riego de grupo (nil si no se puede saber)
+local function tiempoPrevistoGrupo(domoticz, nombre, botonesOn)
+    local huerto = false
+    for _, b in ipairs(botonesOn) do if b == 'HUERTO' then huerto = true end end
+    local nombreVar, factor = VAR_TIEMPO_EV[nombre], 100
+    if huerto and nombre == 'EV-GOTEOOLIVO' then
+        nombreVar = VAR_TIEMPO_HUERTO
+    elseif nombreVar then
+        local dev = domoticz.devices(nombre)
+        factor = tonumber(tostring(dev and dev.description or ''):match('^(%d+)')) or 100
+    else
+        return nil
+    end
+    local var = domoticz.variables(nombreVar)
+    local base = var and tonumber(var.value)
+    if not base then return nil end
+    return base * factor / 100
+end
+
 -- ***************************
 --        PRINCIPAL
 -- ***************************
@@ -204,34 +268,14 @@ return {
         end
 
         -- 1. Que esta abierto y desde cuando
-        local function abierta(nombre)
-            local dev = domoticz.devices(nombre)
-            if dev and dev.bState then
-                if not domoticz.data.abiertaDesde[nombre] then
-                    domoticz.data.abiertaDesde[nombre] = ahora
-                end
-                return true
-            end
-            if domoticz.data.abiertaDesde[nombre] ~= nil or domoticz.data.avisos[nombre] ~= nil
-               or domoticz.data.syncPedida[nombre] ~= nil then
-                domoticz.data.abiertaDesde[nombre] = nil
-                domoticz.data.avisos[nombre] = nil
-                domoticz.data.syncPedida[nombre] = nil
-            end
-            return false
-        end
-        local function minutos(nombre)
-            return (ahora - domoticz.data.abiertaDesde[nombre]) / 60
-        end
-
         local abiertas = {}
         for _, nombre in ipairs(EVS) do
-            if abierta(nombre) then abiertas[#abiertas + 1] = nombre end
+            if abierta(domoticz, ahora, nombre) then abiertas[#abiertas + 1] = nombre end
         end
-        local generalAbierta = abierta(GENERAL)
+        local generalAbierta = abierta(domoticz, ahora, GENERAL)
         local botonesOn = {}
         for _, nombre in ipairs(BOTONES) do
-            if abierta(nombre) then botonesOn[#botonesOn + 1] = nombre end
+            if abierta(domoticz, ahora, nombre) then botonesOn[#botonesOn + 1] = nombre end
         end
 
         -- 2. Origen
@@ -274,17 +318,25 @@ return {
         -- 3. Cada EV de riego abierta segun su origen
         local pendManual, maxNivelManual = {}, 0
         for _, nombre in ipairs(abiertas) do
-            local min = minutos(nombre)
+            local min = minutos(domoticz, ahora, nombre)
             if hayCCR and domoticz.devices(nombre).id == ccrIdx then
                 local limiteCCR = ccrSeg / 60 + MARGEN_CCR_MIN
                 if min > limiteCCR then
-                    avisa(domoticz, nombre, 'ccr', 1 + math.floor((min - limiteCCR) / REAVISO_CCR_MIN), 'RIEGOERROR',
+                    avisa(domoticz, nombre, 'ccr', 1 + math.floor((min - limiteCCR) / REAVISO_EV_MIN), 'RIEGOERROR',
                           '*' .. nombre .. ' sigue abierta ' .. math.floor(min) .. ' min tras un riego de la CCR de ' ..
                           math.floor(ccrSeg / 60) .. ' min: revisar*', domoticz.PRIORITY_HIGH,
                           'ccr', { nombre })
                 end
             elseif hayGrupo then
-                -- riego de grupo: sin aviso propio de tiempo (lo cubre el limite general de 62 min de mas abajo)
+                -- riego de grupo: tiempo previsto (uservar x factor) + margen; sin ese dato lo cubre el limite de 62 min del paso 3b
+                local previsto = tiempoPrevistoGrupo(domoticz, nombre, botonesOn)
+                local limiteGrupo = previsto and previsto + MARGEN_GRUPO_MIN
+                if limiteGrupo and min > limiteGrupo then
+                    avisa(domoticz, nombre, 'evgrupo', 1 + math.floor((min - limiteGrupo) / REAVISO_EV_MIN), 'RIEGOERROR',
+                          '*' .. nombre .. ' sigue abierta ' .. math.floor(min) .. ' min en un riego de grupo de ' ..
+                          math.floor(previsto) .. ' min: revisar*', domoticz.PRIORITY_HIGH,
+                          'ev_grupo', { nombre })
+                end
             else
                 -- apertura manual: se avisa una sola vez por escalon, agrupando todas las EV que lo alcanzan en este minuto
                 local nivel = nivelManual(min, false)
@@ -299,7 +351,7 @@ return {
         --     Si SYNC_ANTES_AVISO, antes de avisar se piden los estados reales a los Arduino (SYNC-EXT/INT) y se espera SYNC_ESPERA_S:
         --     si el Arduino ya la habia cerrado y solo se perdio su notificacion, Domoticz la pasa a Off y no se avisa.
         for _, nombre in ipairs(abiertas) do
-            local min = minutos(nombre)
+            local min = minutos(domoticz, ahora, nombre)
             if min > LIMITE_EV_MIN then
                 local pedida = domoticz.data.syncPedida[nombre]
                 if SYNC_ANTES_AVISO and not pedida and pideSync(domoticz) then
@@ -324,7 +376,7 @@ return {
 
         -- 4. Botones de grupo
         for _, nombre in ipairs(botonesOn) do
-            local min = minutos(nombre)
+            local min = minutos(domoticz, ahora, nombre)
             if min > LIMITE_GRUPO_MIN then
                 avisa(domoticz, nombre, 'tope', 1, 'RIEGOERROR',
                       '*Boton ' .. nombre .. ' en On desde hace ' .. math.floor(min) .. ' min: revisar*', domoticz.PRIORITY_HIGH,
@@ -336,7 +388,7 @@ return {
         local sola = generalAbierta and #abiertas == 0 and not hayGrupo and not hayCCR
         setData(domoticz, 'generalSola', sola and (domoticz.data.generalSola + 1) or 0)
         if generalAbierta then
-            local min = minutos(GENERAL)
+            local min = minutos(domoticz, ahora, GENERAL)
             if sola then
                 -- dos muestras seguidas, para no confundir el hueco entre dos EV de una secuencia con apertura manual
                 -- en casa (VERANO*) la general abierta sola puede ser consumo normal: no se avisa
@@ -413,7 +465,7 @@ return {
         if enCasa == false and hayGrupo and generalAbierta and #abiertas > 0 and flujo and flujo < CAUDAL_MIN_RIEGO then
             sinCaudalAhora = true
             for _, nombre in ipairs(abiertas) do
-                if minutos(nombre) < SIN_CAUDAL_ESPERA_MIN then sinCaudalAhora = false end
+                if minutos(domoticz, ahora, nombre) < SIN_CAUDAL_ESPERA_MIN then sinCaudalAhora = false end
             end
         end
         setData(domoticz, 'sinCaudal', sinCaudalAhora and (domoticz.data.sinCaudal + 1) or 0)
