@@ -6,7 +6,6 @@
 #include "externs.h"
 
 #ifdef W5100GATEWAY
-  //#include "W5100.h"
   #include "W5100_Sensors.h"
 #endif
 

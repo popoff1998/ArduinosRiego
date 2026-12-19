@@ -23,7 +23,7 @@
 
 #include "Riego.h"
 
-// unsigned long lastRelaySync = 0;
+unsigned long lastRelaySync = 0;
 
 int getRelayIdxFromId(int id)
 {
@@ -339,11 +339,13 @@ void loop() {
   //Procesar los reles
   process_relays();
 
+  #ifdef SYNCXMIN
   // Sincronización periódica de relés cada RELAY_SYNC_INTERVAL minutos
-  // if (millis() - lastRelaySync >= RELAY_SYNC_INTERVAL) {
-  //     lastRelaySync = millis();
-  //     syncRelaysStatus();
-  // }
+    if (millis() - lastRelaySync >= RELAY_SYNC_INTERVAL) {
+        lastRelaySync = millis();
+        syncRelaysStatus();
+    }
+  #endif
 
     //Bucle para procesar todos los sensores
   for (int i=0; i<NUMBER_OF_SENSORS; i++) {
