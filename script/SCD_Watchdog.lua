@@ -9,29 +9,29 @@
 -- Un circuito de EV consume 12-18 l/min. 0 l/min con una EV abierta NO es error en casa (bypass abierto),
 -- pero SI lo es en un riego de grupo estando fuera (MODO-RIEGO = CORDOBA*): ahi el bypass debe estar cerrado.
 
--- EV de riego, cada una con la variable de usuario que da su tiempo base (min) en un riego de grupo, como en GruposRiego_factorizado.
--- El tiempo previsto es esa variable x el factor (%) del campo description de la EV (100 si no hay).
+-- EV de riego, cada una con el dispositivo Setpoint que da su tiempo base (min) en un riego de grupo, como en GruposRiego_factorizado.
+-- El tiempo previsto es ese valor x el factor (%) del campo description de la EV (100 si no hay).
 -- Para anadir o quitar una EV basta con tocar esta tabla.
 local EV_RIEGO = {
-    { 'EV-TURBINAS',   'TIEMPO-CESPED' },
-    { 'EV-PORCHE',     'TIEMPO-CESPED' },
-    { 'EV-CUARTILLO',  'TIEMPO-CESPED' },
-    { 'EV-PIEDRAS',    'TIEMPO-CESPED' },
-    { 'EV-PATIO',      'TIEMPO-PATIO'  },
-    { 'EV-ROCALLA',    'TIEMPO-GOTEOS' },
-    { 'EV-GOTEOOLIVO', 'TIEMPO-GOTEOS' },
-    { 'EV-GOTEOALTO',  'TIEMPO-GOTEOS' },
-    { 'EV-GOTEOBAJO',  'TIEMPO-GOTEOS' },
+    { 'EV-TURBINAS',   'set tiempo_CESPED' },
+    { 'EV-PORCHE',     'set tiempo_CESPED' },
+    { 'EV-CUARTILLO',  'set tiempo_CESPED' },
+    { 'EV-PIEDRAS',    'set tiempo_CESPED' },
+    { 'EV-PATIO',      'set tiempo_PATIO'  },
+    { 'EV-ROCALLA',    'set tiempo_GOTEOS' },
+    { 'EV-GOTEOOLIVO', 'set tiempo_GOTEOS' },
+    { 'EV-GOTEOALTO',  'set tiempo_GOTEOS' },
+    { 'EV-GOTEOBAJO',  'set tiempo_GOTEOS' },
 }
-local VAR_TIEMPO_HUERTO = 'TIEMPO-HUERTO' -- con el boton HUERTO, EV-GOTEOOLIVO riega este tiempo, sin factor
+local DEV_TIEMPO_HUERTO = 'set tiempo_HUERTO' -- con el boton HUERTO, EV-GOTEOOLIVO riega este tiempo, sin factor
 local GENERAL = 'EV-GENERAL'
 local BOTONES = { 'COMPLETO', 'CESPED', 'GOTEOS', 'HUERTO' }
 local SYNC_BOTONES   = { 'SYNC-EXT', 'SYNC-INT' } -- pseudo-reles que piden a cada Arduino su estado real de reles
 
-local EVS, VAR_TIEMPO_EV = {}, {}  -- derivadas de EV_RIEGO: lista ordenada de nombres y nombre -> variable
+local EVS, DEV_TIEMPO_EV = {}, {}  -- derivadas de EV_RIEGO: lista ordenada de nombres y nombre -> dispositivo Setpoint
 for _, e in ipairs(EV_RIEGO) do
     EVS[#EVS + 1] = e[1]
-    VAR_TIEMPO_EV[e[1]] = e[2]
+    DEV_TIEMPO_EV[e[1]] = e[2]
 end
 local TODAS = {}  -- todas las EV de riego mas la general
 for _, n in ipairs(EVS) do TODAS[#TODAS + 1] = n end
@@ -40,7 +40,7 @@ TODAS[#TODAS + 1] = GENERAL
 -- Cierre automatico: si CIERRE_AUTOMATICO = true, los avisos RIEGOERROR de abajo ademas mandan Off a la(s) EV afectada(s).
 -- El cierre se envia junto con cada aviso (se repite cuando el aviso se repite). Cada tipo se puede activar/desactivar:
 --   ccr              EV sigue abierta tras vencer el tiempo del WDG de la CCR      -> Off a esa EV
---   ev_grupo         EV de un riego de grupo abierta mas que su tiempo (uservar x factor) -> Off a esa EV
+--   ev_grupo         EV de un riego de grupo abierta mas que su tiempo (Setpoint x factor) -> Off a esa EV
 --   arduino          EV abierta > LIMITE_EV_MIN (fallo del watchdog del Arduino)   -> Off a esa EV
 --   tope_grupo       boton de grupo en On > LIMITE_GRUPO_MIN                        -> Off al boton (GruposRiego cierra el grupo)
 --   tope_general     EV-GENERAL abierta > LIMITE_GENERAL_MIN con riego              -> Off a EV-GENERAL
@@ -226,17 +226,17 @@ end
 local function tiempoPrevistoGrupo(domoticz, nombre, botonesOn)
     local huerto = false
     for _, b in ipairs(botonesOn) do if b == 'HUERTO' then huerto = true end end
-    local nombreVar, factor = VAR_TIEMPO_EV[nombre], 100
+    local nombreDev, factor = DEV_TIEMPO_EV[nombre], 100
     if huerto and nombre == 'EV-GOTEOOLIVO' then
-        nombreVar = VAR_TIEMPO_HUERTO
-    elseif nombreVar then
+        nombreDev = DEV_TIEMPO_HUERTO
+    elseif nombreDev then
         local dev = domoticz.devices(nombre)
         factor = tonumber(tostring(dev and dev.description or ''):match('^(%d+)')) or 100
     else
         return nil
     end
-    local var = domoticz.variables(nombreVar)
-    local base = var and tonumber(var.value)
+    local devTiempo = domoticz.devices(nombreDev)
+    local base = devTiempo and tonumber(devTiempo.setPoint)
     if not base then return nil end
     return base * factor / 100
 end
@@ -346,7 +346,7 @@ return {
                           'ccr', { nombre })
                 end
             elseif hayGrupo then
-                -- riego de grupo: tiempo previsto (uservar x factor) + margen; sin ese dato lo cubre el limite de 62 min del paso 3b
+                -- riego de grupo: tiempo previsto (Setpoint x factor) + margen; sin ese dato lo cubre el limite de 62 min del paso 3b
                 local previsto = tiempoPrevistoGrupo(domoticz, nombre, botonesOn)
                 local limiteGrupo = previsto and previsto + MARGEN_GRUPO_MIN
                 if limiteGrupo and min > limiteGrupo then

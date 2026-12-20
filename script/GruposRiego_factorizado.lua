@@ -229,11 +229,11 @@ return {
         local cfg = MODOS[modoRiego]
         domoticz.log(boton.name .. ' - MODO RIEGO ES ' .. tostring(modoRiego), domoticz.LOG_FORCE)
 
-        -- Leemos los valores de los tiempos de sus variables
-        local tCesped = domoticz.variables('TIEMPO-CESPED').value
-        local tGoteos = domoticz.variables('TIEMPO-GOTEOS').value
-        local tHuerto = domoticz.variables('TIEMPO-HUERTO').value
-        local tPatio  = domoticz.variables('TIEMPO-PATIO').value
+        -- Leemos los tiempos base (min) de los dispositivos Setpoint TIEMPO-*
+        local tCesped = domoticz.devices('set tiempo_CESPED').setPoint
+        local tGoteos = domoticz.devices('set tiempo_GOTEOS').setPoint
+        local tHuerto = domoticz.devices('set tiempo_HUERTO').setPoint
+        local tPatio  = domoticz.devices('set tiempo_PATIO').setPoint
 
         -- EL BOTON SE ENCIENDE
         -- Antes que nada deshabilitamos los dobles clicks de botones de grupos
